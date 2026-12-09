@@ -190,10 +190,17 @@ where
             tokio::select! {
                 Some(msg) = self.internal_rx_queue.recv() => {
                     match msg {
-                        InternalMsg::Request(msg) => panic!(
-                            "The hyper processor {} receive a request {:?}",
-                            self.get_proc_id(),
-                            msg
+                        // The processor exposes no service, so a request reaching it comes from its
+                        // adaptor. It is relayed to the service it names, within the service timeout
+                        InternalMsg::Request(msg) => msg.apn(
+                            self.service.clone(),
+                            self.settings.service_timeout,
+                            |apn, service_name, data| async move {
+                                apn.call(&service_name, data)
+                                    .await?
+                                    .take_data()
+                                    .ok_or(ServiceError::ProtocolError(service_name))
+                            },
                         ),
                         InternalMsg::Response(mut msg) => {
                             if let Some(hyper_msg) = pending_req.pull_msg(msg.get_id()) {

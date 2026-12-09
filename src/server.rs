@@ -7,7 +7,7 @@ pub mod proc;
 /// Hyper service definition
 pub(crate) mod service;
 
-#[cfg(feature = "mcp-server")]
+#[cfg(feature = "mcp")]
 /// ProSA MCP server module
 pub mod mcp;
 

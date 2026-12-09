@@ -3,7 +3,7 @@
 pub mod common;
 
 use clap::{ArgAction, Command, arg};
-use common::calculator::Calculator;
+use common::calculator::{Calculator, CalculatorStub};
 use config::Config;
 use prosa::{
     core::{
@@ -12,16 +12,19 @@ use prosa::{
         settings::settings,
     },
     stub::proc::{StubProc, StubSettings},
+    tracing::debug,
 };
-use prosa_hyper::server::{mcp::proc::McpServerProc, proc::HyperServerSettings};
+use prosa_hyper::server::{
+    mcp::McpServerAdaptor,
+    proc::{HyperServerProc, HyperServerSettings},
+};
 use prosa_utils::{config::tracing::TelemetryFilter, msg::simple_string_tvf::SimpleStringTvf};
 use serde::{Deserialize, Serialize};
-use tracing::debug;
 
 #[settings]
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]
-pub(crate) struct MainHyperSettings {
-    pub(crate) hyper: HyperServerSettings,
+pub(crate) struct MainMcpSettings {
+    pub(crate) mcp_server: HyperServerSettings,
 }
 
 #[tokio::main]
@@ -33,50 +36,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .arg(arg!(-v - -verbose).action(ArgAction::SetTrue))
         .arg(
             arg!(-c --config <CONFIG_PATH> "Path of the MCP ProSA server configuration file")
-                .default_value("examples/server.yml"),
+                .default_value("examples/config.yml"),
         )
         .get_matches();
 
     // load the configuration
-    let config = Config::builder()
-        .add_source(config::File::with_name(
-            matches.get_one::<String>("config").unwrap().as_str(),
-        ))
+    let mut config_builder = Config::builder();
+    if let Some(config_file) = matches
+        .get_one::<String>("config")
+        .map(|c| config::File::with_name(c.as_str()))
+    {
+        config_builder = config_builder.add_source(config_file);
+    }
+    let config = config_builder
         .add_source(
             config::Environment::with_prefix("PROSA")
                 .try_parsing(true)
                 .separator("_")
                 .list_separator(" "),
         )
-        .build()
-        .unwrap();
+        .build()?;
 
-    let prosa_hyper_settings = config.try_deserialize::<MainHyperSettings>()?;
+    let prosa_mcp_settings = config.try_deserialize::<MainMcpSettings>()?;
 
-    println!("ProSA HYPER settings: {prosa_hyper_settings:?}");
+    println!("ProSA MCP settings: {prosa_mcp_settings:?}");
 
     let filter = TelemetryFilter::default();
-    prosa_hyper_settings.observability.tracing_init(&filter)?;
+    prosa_mcp_settings.observability.tracing_init(&filter)?;
 
     // Create bus and main processor
-    let (bus, main) = MainProc::<SimpleStringTvf>::create(&prosa_hyper_settings);
+    let (bus, main) = MainProc::<SimpleStringTvf>::create(&prosa_mcp_settings, Some(2));
 
     // Launch the main task
     debug!("Launch the main task");
     let main_task = main.run();
 
     debug!("Start the Stub processor");
-    let stub_settings = StubSettings::new(vec!["sum".to_string(), "sub".to_string()]);
-    let stub_proc = StubProc::<SimpleStringTvf>::create(1, bus.clone(), stub_settings);
-    Proc::<Calculator<SimpleStringTvf>>::run(stub_proc, String::from("calculator_stub"));
+    let stub_settings = StubSettings::new(vec![String::from("sum"), String::from("sub")]);
+    let stub_proc = StubProc::<SimpleStringTvf>::create(
+        1,
+        String::from("calculator_stub"),
+        bus.clone(),
+        stub_settings,
+    );
+    Proc::<CalculatorStub>::run(stub_proc)?;
 
     debug!("Start the MCP processor");
-    let http_proc =
-        McpServerProc::<SimpleStringTvf>::create(2, bus.clone(), prosa_hyper_settings.hyper);
-    Proc::<Calculator<SimpleStringTvf>>::run(http_proc, String::from("hyper"));
+    let mcp_proc = HyperServerProc::<SimpleStringTvf>::create(
+        2,
+        String::from("mcp"),
+        bus.clone(),
+        prosa_mcp_settings.mcp_server,
+    );
+    Proc::<McpServerAdaptor<Calculator<SimpleStringTvf>>>::run(mcp_proc)?;
 
     // Wait on main task
     main_task.await;
-    opentelemetry::global::shutdown_tracer_provider();
     Ok(())
 }

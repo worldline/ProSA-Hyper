@@ -89,7 +89,7 @@ jobs:
         with:
           components: llvm-tools, rustc-dev
       - run: >
-          cargo test --doc
+          cargo test --doc --all-features
           --verbose --color always
           --workspace --no-fail-fast
 
@@ -104,6 +104,6 @@ jobs:
         with:
           components: llvm-tools, rustc-dev
       - run: >
-          cargo test --release --tests
+          cargo test --release --tests --all-features
           --verbose --color always
           --workspace --no-fail-fast

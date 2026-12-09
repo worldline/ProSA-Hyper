@@ -1,25 +1,25 @@
-#![allow(dead_code)]
-
 use prosa::{
     core::{
-        adaptor::Adaptor,
+        adaptor::{Adaptor, MaybeAsync},
         error::ProcError,
-        msg::{InternalMsg, Msg},
+        msg::{InternalMsg, Msg as _, RequestMsg},
+        proc::ProcConfig as _,
+        service::ServiceError,
     },
     stub::{adaptor::StubAdaptor, proc::StubProc},
+    tracing::debug,
 };
-use prosa_hyper::server::{
-    HyperProcMsg,
-    mcp::{adaptor::McpServerAdaptor, proc::McpServerProc},
-};
+use prosa_hyper::server::{mcp::McpServerHandler, proc::HyperServerProc};
 use rmcp::{
-    ServerHandler,
-    handler::server::{router::tool::ToolRouter, tool::Parameters, wrapper::Json},
-    model::{ServerCapabilities, ServerInfo},
+    ErrorData, ServerHandler,
+    handler::server::{
+        router::tool::ToolRouter,
+        wrapper::{Json, Parameters},
+    },
+    model::{ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use tokio::sync::{mpsc, oneshot};
-use tracing::debug;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SumRequest {
@@ -36,6 +36,7 @@ pub struct SubRequest {
     pub b: i32,
 }
 
+/// MCP calculator, computing through the `sum` and `sub` ProSA services
 #[derive(Debug, Clone)]
 pub struct Calculator<M>
 where
@@ -45,14 +46,13 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
-    service_queue: mpsc::Sender<HyperProcMsg<M>>,
+    proc_queue: mpsc::Sender<InternalMsg<M>>,
     tool_router: ToolRouter<Self>,
 }
 
-// FIXME replace by macro when it'll be fix
 impl<M> Adaptor for Calculator<M>
 where
     M: 'static
@@ -61,12 +61,10 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
-    fn terminate(&mut self) {
-        // Do nothing
-    }
+    fn terminate(&self) {}
 }
 
 #[tool_router]
@@ -78,68 +76,63 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
-    pub async fn send_msg(
-        &self,
-        service_name: String,
-        request: M,
-    ) -> Result<InternalMsg<M>, rmcp::Error> {
-        let (resp_tx, resp_rx) = oneshot::channel::<InternalMsg<M>>();
-        let _ = self
-            .service_queue
-            .send(HyperProcMsg::new(service_name, request, resp_tx))
-            .await;
+    /// Call a ProSA service with `a` and `b`, and return its result
+    async fn call_service(&self, service_name: &str, a: i32, b: i32) -> Result<i64, ErrorData> {
+        let mut request = M::default();
+        request.put_signed(1, a as i64);
+        request.put_signed(2, b as i64);
 
-        resp_rx
+        let (resp_tx, resp_rx) = oneshot::channel();
+        self.proc_queue
+            .send(InternalMsg::Request(RequestMsg::new(
+                service_name.to_string(),
+                request,
+                resp_tx,
+            )))
             .await
-            .map_err(|e| rmcp::Error::resource_not_found(e.to_string(), None))
+            .map_err(|e| {
+                ErrorData::internal_error(format!("Can't reach the processor: {e}"), None)
+            })?;
+
+        match resp_rx.await {
+            Ok(InternalMsg::Response(mut msg)) => msg
+                .take_data()
+                .ok_or_else(|| ErrorData::internal_error("Empty service response", None))?
+                .get_signed(3)
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None)),
+            Ok(InternalMsg::Error(err)) => Err(ErrorData::internal_error(
+                format!("Service {service_name} error: {}", err.get_err()),
+                None,
+            )),
+            Ok(_) => Err(ErrorData::internal_error("Wrong message returned", None)),
+            Err(e) => Err(ErrorData::internal_error(
+                format!("No response from service {service_name}: {e}"),
+                None,
+            )),
+        }
     }
 
     #[tool(description = "Calculate the sum of two numbers")]
     async fn sum(
         &self,
         Parameters(SumRequest { a, b }): Parameters<SumRequest>,
-    ) -> Result<String, rmcp::Error> {
-        let mut request = M::default();
-        request.put_signed(1, a as i64);
-        request.put_signed(2, b as i64);
-
-        match self.send_msg("sum".to_string(), request).await? {
-            InternalMsg::Response(msg) => Ok(msg
-                .get_data()
-                .get_signed(3)
-                .map_err(|e| rmcp::Error::invalid_request(e.to_string(), None))?
-                .to_string()),
-            InternalMsg::Error(err) => Err(rmcp::Error::internal_error(format!("{err:?}"), None)),
-            _ => Err(rmcp::Error::internal_error("Wrong message returned", None)),
-        }
+    ) -> Result<String, ErrorData> {
+        Ok(self.call_service("sum", a, b).await?.to_string())
     }
 
     #[tool(description = "Calculate the difference of two numbers")]
     async fn sub(
         &self,
         Parameters(SubRequest { a, b }): Parameters<SubRequest>,
-    ) -> Result<Json<i32>, rmcp::Error> {
-        let mut request = M::default();
-        request.put_signed(1, a as i64);
-        request.put_signed(2, b as i64);
-
-        match self.send_msg("sub".to_string(), request).await? {
-            InternalMsg::Response(msg) => Ok(Json(
-                msg.get_data()
-                    .get_signed(3)
-                    .map_err(|e| rmcp::Error::invalid_request(e.to_string(), None))?
-                    as i32,
-            )),
-            InternalMsg::Error(err) => Err(rmcp::Error::internal_error(format!("{err:?}"), None)),
-            _ => Err(rmcp::Error::internal_error("Wrong message returned", None)),
-        }
+    ) -> Result<Json<i64>, ErrorData> {
+        Ok(Json(self.call_service("sub", a, b).await?))
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl<M> ServerHandler for Calculator<M>
 where
     M: 'static
@@ -148,19 +141,16 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            instructions: Some("A simple calculator".into()),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            ..Default::default()
-        }
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions("A simple calculator")
     }
 }
 
-impl<M> McpServerAdaptor<M> for Calculator<M>
+impl<M> McpServerHandler<M> for Calculator<M>
 where
     M: 'static
         + std::marker::Send
@@ -168,23 +158,22 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
-    /// Create a new adaptor
-    fn new(
-        _proc: &McpServerProc<M>,
-        _prosa_name: &str,
-        service_queue: mpsc::Sender<HyperProcMsg<M>>,
-    ) -> Result<Self, Box<dyn ProcError + Send + Sync>> {
+    fn new(proc: &HyperServerProc<M>) -> Result<Self, Box<dyn ProcError + Send + Sync>> {
         Ok(Self {
-            service_queue,
+            proc_queue: proc.get_proc_param().get_service_queue(),
             tool_router: Self::tool_router(),
         })
     }
 }
 
-impl<M> StubAdaptor<M> for Calculator<M>
+/// Stub adaptor computing the `sum` and `sub` services
+#[derive(Debug, Adaptor)]
+pub struct CalculatorStub {}
+
+impl<M> StubAdaptor<M> for CalculatorStub
 where
     M: 'static
         + std::marker::Send
@@ -192,35 +181,28 @@ where
         + std::marker::Sized
         + std::clone::Clone
         + std::fmt::Debug
-        + prosa_utils::msg::tvf::Tvf
+        + prosa::core::msg::Tvf
         + std::default::Default,
 {
     fn new(_proc: &StubProc<M>) -> Result<Self, Box<dyn ProcError + Send + Sync>> {
-        // Just create a dummy queue just to create a new `Calculator` instance. It'll not use
-        let (mcp_tx, mut _mcp_rx) = mpsc::channel::<HyperProcMsg<M>>(1);
-        Ok(Self {
-            service_queue: mcp_tx,
-            tool_router: Self::tool_router(),
-        })
+        Ok(Self {})
     }
 
-    fn process_request(&mut self, service_name: &str, request: &M) -> M {
-        debug!("Receive request[{service_name:}]: {request:?}");
+    fn process_request(
+        &self,
+        service_name: &str,
+        request: M,
+    ) -> MaybeAsync<Result<M, ServiceError>> {
+        debug!("Receive request[{service_name}]: {request:?}");
         let mut response = request.clone();
-        match service_name {
-            "sum" => {
-                if let (Ok(a), Ok(b)) = (request.get_signed(1), request.get_signed(2)) {
-                    response.put_signed(3, a + b);
-                }
+        if let (Ok(a), Ok(b)) = (request.get_signed(1), request.get_signed(2)) {
+            match service_name {
+                "sum" => response.put_signed(3, a + b),
+                "sub" => response.put_signed(3, a - b),
+                _ => {}
             }
-            "sub" => {
-                if let (Ok(a), Ok(b)) = (request.get_signed(1), request.get_signed(2)) {
-                    response.put_signed(3, a - b);
-                }
-            }
-            _ => {}
         }
 
-        response
+        Ok(response).into()
     }
 }
