@@ -260,6 +260,7 @@ mod tests {
     };
     use std::{
         env, fs, io,
+        num::NonZeroU32,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicU32, Ordering},
@@ -1510,7 +1511,7 @@ mod tests {
         // The request the socket was holding dies with it, and the injector has no timeout of its
         // own, so with a single transaction in flight it would wait on that one forever and the
         // test would measure the injector rather than the pool
-        settings.inj.max_concurrents_send = 4;
+        settings.inj.max_concurrents_send = NonZeroU32::new(4).expect("4 is not zero");
         let http_inj_proc = InjProc::<SimpleStringTvf>::create(
             4,
             String::from("HTTP_INJ_PROC"),
