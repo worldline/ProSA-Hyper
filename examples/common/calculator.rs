@@ -9,7 +9,10 @@ use prosa::{
     stub::{adaptor::StubAdaptor, proc::StubProc},
     tracing::debug,
 };
-use prosa_hyper::server::{mcp::McpServerHandler, proc::HyperServerProc};
+use prosa_hyper::server::{
+    mcp::{McpServerHandler, McpSkills},
+    proc::HyperServerProc,
+};
 use rmcp::{
     ErrorData, ServerHandler,
     handler::server::{
@@ -51,6 +54,7 @@ where
 {
     proc_queue: mpsc::Sender<InternalMsg<M>>,
     tool_router: ToolRouter<Self>,
+    skills: McpSkills,
 }
 
 impl<M> Adaptor for Calculator<M>
@@ -64,6 +68,11 @@ where
         + prosa::core::msg::Tvf
         + std::default::Default,
 {
+    fn reload_config(&self, _config: Option<&config::Config>) -> Result<(), config::ConfigError> {
+        self.skills.reload();
+        Ok(())
+    }
+
     fn terminate(&self) {}
 }
 
@@ -145,9 +154,12 @@ where
         + std::default::Default,
 {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("A simple calculator")
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        self.skills.add_capabilities(&mut capabilities);
+        ServerConfig::new(capabilities).with_instructions("A simple calculator")
     }
+
+    prosa_hyper::mcp_skills!(skills);
 }
 
 impl<M> McpServerHandler<M> for Calculator<M>
@@ -165,6 +177,7 @@ where
         Ok(Self {
             proc_queue: proc.get_proc_param().get_service_queue(),
             tool_router: Self::tool_router(),
+            skills: McpSkills::new(&proc.settings)?,
         })
     }
 }

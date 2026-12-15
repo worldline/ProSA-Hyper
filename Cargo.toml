@@ -12,7 +12,7 @@ license = "LGPL-3.0-or-later"
 default = ["server", "client"]
 server = []
 client = []
-mcp = ["server", "dep:rmcp", "dep:config", "rmcp/transport-streamable-http-server"]
+mcp = ["server", "dep:rmcp", "dep:config", "rmcp/transport-streamable-http-server", "rmcp/skills-fs"]
 
 [[example]]
 name = "server"

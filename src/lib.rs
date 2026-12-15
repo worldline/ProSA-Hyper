@@ -52,6 +52,10 @@ pub enum HyperProcError {
     /// Internal bus error
     #[error("Internal bus error: {0}")]
     InternalBus(#[from] BusError),
+    /// MCP skills that can't be loaded
+    #[cfg(feature = "mcp")]
+    #[error("MCP skills error: {0}")]
+    Skills(#[from] rmcp::handler::server::skill_catalog::SkillCatalogError),
     /// Other Error
     #[error("Other error: {0}")]
     Other(String),
@@ -63,6 +67,8 @@ impl ProcError for HyperProcError {
             HyperProcError::Io(error) => error.recoverable(),
             HyperProcError::Hyper(..) => true,
             HyperProcError::InternalBus(b) => b.recoverable(),
+            #[cfg(feature = "mcp")]
+            HyperProcError::Skills(_) => false,
             HyperProcError::Other(_) => true,
         }
     }

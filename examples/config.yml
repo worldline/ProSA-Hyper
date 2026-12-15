@@ -18,6 +18,7 @@ hyper_client:
 mcp_server:
   listener:
     url: http://localhost:3000
+  skills: "examples/skills"
 
 observability:
   level: DEBUG

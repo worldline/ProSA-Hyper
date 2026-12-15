@@ -42,6 +42,11 @@ pub struct HyperServerSettings {
     /// Zero disables it
     #[serde(default = "HyperServerSettings::default_header_read_timeout")]
     pub header_read_timeout: u64,
+    /// Folder of the skills served by the MCP server, one subfolder holding a `SKILL.md` per skill.
+    /// [`None`] serves no skill
+    #[cfg(feature = "mcp")]
+    #[serde(default)]
+    pub skills: Option<std::path::PathBuf>,
 }
 
 impl HyperServerSettings {
@@ -90,6 +95,8 @@ impl Default for HyperServerSettings {
             listener: Self::default_listener(),
             service_timeout: Self::default_service_timeout(),
             header_read_timeout: Self::default_header_read_timeout(),
+            #[cfg(feature = "mcp")]
+            skills: None,
         }
     }
 }
