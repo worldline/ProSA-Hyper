@@ -15,6 +15,11 @@ hyper_client:
           path: "examples/"
   nb_socket: 2
 
+mcp_server:
+  listener:
+    url: http://localhost:3000
+  skills: "examples/skills"
+
 observability:
   level: DEBUG
   metrics:

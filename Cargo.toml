@@ -12,6 +12,7 @@ license = "LGPL-3.0-or-later"
 default = ["server", "client"]
 server = []
 client = []
+mcp = ["server", "dep:rmcp", "dep:config", "rmcp/transport-streamable-http-server", "rmcp/skills-fs"]
 
 [[example]]
 name = "server"
@@ -20,6 +21,10 @@ required-features = ["server"]
 [[example]]
 name = "client"
 required-features = ["client"]
+
+[[example]]
+name = "mcp"
+required-features = ["mcp"]
 
 [package.metadata.prosa.hyper_srv]
 proc = "server::proc::HyperServerProc"
@@ -47,6 +52,9 @@ hyper = { version = "1", features = ["full"] }
 http = "1"
 http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["full"] }
+
+rmcp = { version = "3", optional = true }
+config = { version = "0.15", default-features = false, optional = true }
 
 [dev-dependencies]
 prosa-utils = "0.5"

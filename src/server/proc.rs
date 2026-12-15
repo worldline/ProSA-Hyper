@@ -42,6 +42,11 @@ pub struct HyperServerSettings {
     /// Zero disables it
     #[serde(default = "HyperServerSettings::default_header_read_timeout")]
     pub header_read_timeout: u64,
+    /// Folder of the skills served by the MCP server, one subfolder holding a `SKILL.md` per skill.
+    /// [`None`] serves no skill
+    #[cfg(feature = "mcp")]
+    #[serde(default)]
+    pub skills: Option<std::path::PathBuf>,
 }
 
 impl HyperServerSettings {
@@ -90,6 +95,8 @@ impl Default for HyperServerSettings {
             listener: Self::default_listener(),
             service_timeout: Self::default_service_timeout(),
             header_read_timeout: Self::default_header_read_timeout(),
+            #[cfg(feature = "mcp")]
+            skills: None,
         }
     }
 }
@@ -190,10 +197,17 @@ where
             tokio::select! {
                 Some(msg) = self.internal_rx_queue.recv() => {
                     match msg {
-                        InternalMsg::Request(msg) => panic!(
-                            "The hyper processor {} receive a request {:?}",
-                            self.get_proc_id(),
-                            msg
+                        // The processor exposes no service, so a request reaching it comes from its
+                        // adaptor. It is relayed to the service it names, within the service timeout
+                        InternalMsg::Request(msg) => msg.apn(
+                            self.service.clone(),
+                            self.settings.service_timeout,
+                            |apn, service_name, data| async move {
+                                apn.call(&service_name, data)
+                                    .await?
+                                    .take_data()
+                                    .ok_or(ServiceError::ProtocolError(service_name))
+                            },
                         ),
                         InternalMsg::Response(mut msg) => {
                             if let Some(hyper_msg) = pending_req.pull_msg(msg.get_id()) {
